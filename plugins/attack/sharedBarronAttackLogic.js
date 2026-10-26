@@ -15,6 +15,23 @@ const pretty = require('pretty-time')
 
 const minTroopCount = 100
 
+//Barons whose victory count the game keeps resetting for this account
+//(seen next to other players' castles): hitting them gains nothing, so after
+//a few resets they are skipped. Kept in user.db, per account and kingdom.
+const RESETS_BEFORE_SKIP = 2
+const { DatabaseSync } = require('node:sqlite')
+const baronDatabase = new DatabaseSync('./user.db', { timeout: 1000 * 60 })
+baronDatabase.exec(`CREATE TABLE IF NOT EXISTS "BaronResets" (
+    "id" INTEGER NOT NULL,
+    "kid" INTEGER NOT NULL,
+    "x" INTEGER NOT NULL,
+    "y" INTEGER NOT NULL,
+    "resets" INTEGER NOT NULL,
+    PRIMARY KEY("id", "kid", "x", "y")
+)`)
+const getBaronResets = baronDatabase.prepare('SELECT x, y, resets FROM BaronResets WHERE id = ? AND kid = ?')
+const setBaronResets = baronDatabase.prepare('INSERT OR REPLACE INTO BaronResets (id, kid, x, y, resets) VALUES (?, ?, ?, ?, ?)')
+
 const troopBlackList = [277]//, 34, 35]
 
 async function barronHit(type, kingdomID, options) {
@@ -77,6 +94,30 @@ async function barronHit(type, kingdomID, options) {
     //it when we hit, so the log shows it before and after the battle.
     const victories = ai => Number(ai?.extraData?.[1])
     const victoriesAtHit = new Map()
+
+    const resets = new Map(botConfig.id == undefined ? [] :
+        getBaronResets.all(botConfig.id, kingdomID).map(row => [`${row.x}_${row.y}`, Number(row.resets)]))
+    const isSkipped = ai => (resets.get(`${ai.x}_${ai.y}`) ?? 0) >= RESETS_BEFORE_SKIP
+    const highestVictories = new Map()
+    //Every fresh read of a baron passes through here before it is stored
+    const checkVictories = ai => {
+        const key = `${ai.x}_${ai.y}`
+        const now = victories(ai)
+        if (!Number.isFinite(now))
+            return
+        const highest = highestVictories.get(key)
+        highestVictories.set(key, Math.max(now, highest ?? now))
+        if (highest == undefined || now >= highest)
+            return
+
+        highestVictories.set(key, now)
+        const count = (resets.get(key) ?? 0) + 1
+        resets.set(key, count)
+        if (botConfig.id != undefined)
+            setBaronResets.run(botConfig.id, kingdomID, ai.x, ai.y, count)
+        console.log(`[${KingdomID[kingdomID]}] Baron ${ai.x}:${ai.y} victories reset ${highest} -> ${now} (${count}/${RESETS_BEFORE_SKIP})` +
+            (count >= RESETS_BEFORE_SKIP ? ", skipping it from now on" : ""))
+    }
     //A baron gets a new cooldown when hit (by us or anyone else): read it again
     //from the map, the start-up data would make it look free.
     const refreshTarget = async target => {
@@ -86,8 +127,10 @@ async function barronHit(type, kingdomID, options) {
         try {
             const gaa = await ClientCommands.getAreaInfo(kingdomID, known.x, known.y, known.x, known.y)()
             const fresh = gaa?.areaInfo?.find(e => e.x == known.x && e.y == known.y && e.type == known.type)
-            if (fresh)
+            if (fresh) {
+                checkVictories(fresh)
                 Object.assign(known, fresh)
+            }
         }
         catch (e) {
             console.debug(e)
@@ -134,7 +177,9 @@ async function barronHit(type, kingdomID, options) {
             if (Number(result2) != 0)
                 break
 
-            Object.assign(AI, new Types.GAAAreaInfo(obj2.AI))
+            const fresh = new Types.GAAAreaInfo(obj2.AI)
+            checkVictories(fresh)
+            Object.assign(AI, fresh)
         }
     }
 
@@ -149,14 +194,6 @@ async function barronHit(type, kingdomID, options) {
         //again (and skip the cooldown when allowed)
         refreshTarget(sourceAttack).then(target => {
             freeTarget(sourceAttack)
-            const key = `${sourceAttack.x}_${sourceAttack.y}`
-            if (target && victoriesAtHit.has(key)) {
-                const before = victoriesAtHit.get(key)
-                victoriesAtHit.delete(key)
-                const after = victories(target)
-                console.log(`[${KingdomID[kingdomID]}] Baron ${target.x}:${target.y} victories ${before} -> ${after}` +
-                    (after < before ? " (DROPPED)" : ""))
-            }
             if (target && options.useTimeSkips)
                 skipTarget(target).catch(e => console.debug(e))
         })
@@ -228,6 +265,9 @@ async function barronHit(type, kingdomID, options) {
                         // best pair can only be farther away
                         if (best && distance >= best.distance)
                             break
+
+                        if (isSkipped(areaInfo))
+                            continue
 
                         if (!options.useTimeSkips) {
                             if (isUnderAttack(areaInfo))
@@ -340,7 +380,18 @@ async function barronHit(type, kingdomID, options) {
                     })
                     if (!options.useTimeSkips)
                         markUnderAttack(AI, obj.AAM.M.TT - obj.AAM.M.PT)
-                    victoriesAtHit.set(`${AI.x}_${AI.y}`, victories(AI))
+                    //Read the baron again a minute after impact. Not on "cat":
+                    //a lost battle sends no troops home, so no "cat" comes.
+                    const key = `${AI.x}_${AI.y}`
+                    const before = victories(AI)
+                    victoriesAtHit.set(key, before)
+                    setTimeout(async () => {
+                        const target = await refreshTarget(AI)
+                        victoriesAtHit.delete(key)
+                        const after = victories(target)
+                        console.log(`[${KingdomID[kingdomID]}] Baron ${AI.x}:${AI.y} victories ${before} -> ${after}` +
+                            (after < before ? " (DROPPED)" : after == before ? " (no change: lost, or reset again)" : ""))
+                    }, (Math.max(0, obj.AAM.M.TT - obj.AAM.M.PT) + 60) * 1000).unref()
                 }
                 //Someone else hit it since we read the map: get its real cooldown,
                 //so the next pick moves on to the next nearest free baron
@@ -433,9 +484,7 @@ async function barronHit(type, kingdomID, options) {
         for (const sourceArea of sourceCastleAreas)
             for (const ai of await readBaronsAround(sourceArea)) {
                 const known = uniqueTargets.get(`${ai.x}_${ai.y}`)
-                //A drop without a hit of ours still on its way
-                if (known && victories(ai) < victories(known) && !victoriesAtHit.has(`${ai.x}_${ai.y}`))
-                    console.log(`[${KingdomID[kingdomID]}] Baron ${ai.x}:${ai.y} victories ${victories(known)} -> ${victories(ai)} (DROPPED, not after our hit)`)
+                checkVictories(ai)
                 if (known)
                     Object.assign(known, ai)
                 else
@@ -450,8 +499,11 @@ async function barronHit(type, kingdomID, options) {
     }
     await loadBarons()
     for (const { sourceArea, sortedAreaInfo: list } of sortedAreaInfo) {
-        const nearest = list[0] ? `, nearest ${list[0].x}:${list[0].y}` : ""
-        console.log(`[${KingdomID[kingdomID]}] ${list.length} barons around castle ${sourceArea.x}:${sourceArea.y}${nearest}`)
+        const usable = list.filter(ai => !isSkipped(ai))
+        const nearest = usable[0] ? `, nearest ${usable[0].x}:${usable[0].y}` : ""
+        const skipped = list.length - usable.length
+        console.log(`[${KingdomID[kingdomID]}] ${list.length} barons around castle ${sourceArea.x}:${sourceArea.y}${nearest}` +
+            (skipped ? `, ${skipped} skipped (victories keep resetting)` : ""))
     }
     setInterval(() => loadBarons().catch(e => console.debug(e)), 1000 * 60 * 30).unref()
 
