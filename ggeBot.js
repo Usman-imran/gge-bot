@@ -536,6 +536,23 @@ xtHandler.on("gai", obj => {
 })
 events.on("configModified", sendAttackCounter)
 
+//Protection of the main kingdom (S2C_USER_ATTACK_PROTECTION, read like the
+//client's CastleUserData.parse_UAP): NS = beginner's protection seconds left,
+//PMS = protection mode status (-1 off, 0 starting, 1 active, 2 cooldown),
+//PMT = seconds left in that status. The dashboard counts down to "until".
+xtHandler.on("uap", obj => {
+    if (Number(obj?.KID ?? 0) != 0)
+        return
+    const now = Date.now()
+    const beginner = Number(obj.NS), modeStatus = Number(obj.PMS), modeTime = Number(obj.PMT)
+    status.protection =
+        beginner > 0 ? { type: "beginner", until: now + beginner * 1000 } :
+        [0, 1].includes(modeStatus) && modeTime > 0 ?
+            { type: modeStatus == 0 ? "starting" : "active", until: now + modeTime * 1000 } :
+        undefined
+    parentPort.postMessage([ActionType.StatusUser, status])
+})
+
 events.on("eventStart", async eventInfo => {
     if (eventInfo.EID != 117)
         return

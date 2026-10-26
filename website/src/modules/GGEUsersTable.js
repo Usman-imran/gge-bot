@@ -77,14 +77,44 @@ function RubyGainChip({ status, onReset, __ }) {
     </Tooltip>
 }
 
+//"2d 5h", "3h 12m", "8m"
+const formatTimeLeft = ms => {
+    const minutes = Math.max(0, Math.floor(ms / 60000))
+    const days = Math.floor(minutes / 1440), hours = Math.floor(minutes % 1440 / 60), rest = minutes % 60
+    return days > 0 ? `${days}d ${hours}h` : hours > 0 ? `${hours}h ${rest}m` : `${rest}m`
+}
+
+//Beginner's protection or protection mode, counting down, e.g. "🛡️ 2d 5h"
+function ProtectionChip({ protection, __ }) {
+    const [now, setNow] = React.useState(Date.now())
+    React.useEffect(() => {
+        const timer = setInterval(() => setNow(Date.now()), 30 * 1000)
+        return () => clearInterval(timer)
+    }, [])
+    const left = Number(protection.until) - now
+    if (!(left > 0))
+        return null
+    const name = protection.type === "beginner" ? __("beginnerProtection", "Beginner's protection") :
+        protection.type === "starting" ? __("protectionModeStarting", "Protection mode starts in") :
+            __("protectionMode", "Protection mode")
+    const ends = new Date(Number(protection.until)).toLocaleString()
+    return <Tooltip title={protection.type === "starting" ? `${name} ${formatTimeLeft(left)} (${ends})` :
+        `${name}: ${formatTimeLeft(left)} ${__("protectionLeft", "left, ends")} ${ends}`}>
+        <Chip size="small" variant="outlined" color={left < 1000 * 60 * 60 * 24 ? "warning" : "info"}
+            label={`${protection.type === "starting" ? "⏳" : "🛡️"} ${formatTimeLeft(left)}`} />
+    </Tooltip>
+}
+
 function StatusChips({ status, onResetRubies, __ }) {
     const shown = STATUS_FIELDS.filter(field => status[field.key] !== undefined && status[field.key] !== null)
     const hasAttacks = Number.isFinite(Number(status.attacks)) && status.attacks !== null
     const hasRubyGain = Number.isFinite(Number(status.rubyGain)) && status.rubyGain !== null
-    if (shown.length === 0 && !hasAttacks && !hasRubyGain)
+    const hasProtection = Number(status.protection?.until) > Date.now()
+    if (shown.length === 0 && !hasAttacks && !hasRubyGain && !hasProtection)
         return <Typography variant="body2" color="text.secondary">-</Typography>
 
     return <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.5 }}>
+        {hasProtection ? <ProtectionChip protection={status.protection} __={__} /> : undefined}
         {hasAttacks ? <AttackChip status={status} __={__} /> : undefined}
         {hasRubyGain ? <RubyGainChip status={status} onReset={onResetRubies} __={__} /> : undefined}
         {shown.map(field => {
