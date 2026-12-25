@@ -185,6 +185,7 @@
 	"hours": "Hours",
 	"commanderWhiteList" : "Commander Whitelist",
 	"attackWaves": "Waves",
+	"attackPresetName": "Attack preset name",
 	"noEventTools": "No event tools",
 	"lowValueChests": "Low value chests First",
 	"reputation": "Reputation",

@@ -314,6 +314,22 @@ async function start() {
     .map(e => new Object({ key: path.basename(e[0]), filename: e[0], description: e[1].description, force: e[1].force, pluginOptions: e[1]?.pluginOptions, hidden: e[1].hidden }))
     .sort((a, b) => (a.force ?? 0) - (b.force ?? 0))
 
+  //Hidden plugins can't be switched off on the dashboard, so they never run.
+  //The account keeps its saved setting for when the plugin is shown again.
+  const switchOffHidden = userPlugins =>
+    plugins.forEach(plugin => {
+      if (plugin.hidden && !plugin.force && userPlugins[plugin.key])
+        userPlugins[plugin.key].state = false
+    })
+
+  //Options marked "required" that are empty in a switched-on plugin: such an
+  //account must not start
+  const getMissingOptions = user =>
+    plugins.filter(plugin => plugin.force || (!plugin.hidden && user?.plugins?.[plugin.key]?.state))
+      .flatMap(plugin => (plugin.pluginOptions ?? [])
+        .filter(option => option.required && String(user.plugins?.[plugin.key]?.[option.key] ?? "").trim() == "")
+        .map(option => ({ plugin: plugin.key, option: option.key })))
+
   const loginCheck = uuid => 
     !!userDatabase.prepare('SELECT * FROM Users WHERE uuid = ?').get(uuid ?? "")
 
@@ -490,6 +506,7 @@ async function start() {
       throw Error(i18n.__("gameAccountSessionAlreadyInUse"))
 
     let data = structuredClone(user)
+    switchOffHidden(data.plugins)
 
     let discordCreds = uuid => {
       const row = userDatabase.prepare('SELECT * FROM Users WHERE uuid = ?').get(uuid)
@@ -771,6 +788,12 @@ async function start() {
     }
 
     if (user.state != 0) {
+      const missing = getMissingOptions(user)
+      if (missing.length > 0) {
+        console.warn(`[${user.name}] not started, required settings are empty: ${missing.map(e => `${i18n.__(e.plugin)} - ${i18n.__(e.option)}`).join(", ")}`)
+        userDatabase.prepare('UPDATE SubUsers SET state = ? WHERE id = ?').run(0, user.id)
+        continue
+      }
       //Saved duplicates from before this check: only the first one runs
       const clash = started.find(other => sameGameAccount(other, user))
       if (clash) {
@@ -902,6 +925,12 @@ async function start() {
               refreshUsers() //puts the Start button back
               break
             }
+            const missing = getMissingOptions(new User(obj))
+            if (missing.length > 0) {
+              ws.send(JSON.stringify([ErrorType.Generic, ActionType.SetUser, { reason: "requiredOptionMissing", name: stored?.name, missing }]))
+              refreshUsers()
+              break
+            }
           }
           let oldUser = getSpecificUser(uuid, new User(obj))
           let user = changeUser(uuid, new User(obj))
@@ -928,6 +957,7 @@ async function start() {
               }
               if (!restartedUser) {
                 let data = structuredClone(user)
+                switchOffHidden(data.plugins)
 
                 plugins.forEach(plugin => {
                   data.plugins[plugin.key] ??= {}
@@ -981,6 +1011,12 @@ async function start() {
           const state = Number(obj.state) == 1 ? 1 : 0
           if (state == 1 && findDuplicate(target, { runningOnly: true })) {
             ws.send(JSON.stringify([ErrorType.Generic, ActionType.AdminSetState, { reason: "duplicateGameAccountRunning", name: target.name }]))
+            sendAdminList(ws)
+            break
+          }
+          const missing = state == 1 ? getMissingOptions(target) : []
+          if (missing.length > 0) {
+            ws.send(JSON.stringify([ErrorType.Generic, ActionType.AdminSetState, { reason: "requiredOptionMissing", name: target.name, missing }]))
             sendAdminList(ws)
             break
           }

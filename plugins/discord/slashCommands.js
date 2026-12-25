@@ -1,5 +1,7 @@
 if (require('node:worker_threads').isMainThread)
-    return module.exports = {}
+    return module.exports = {
+        hidden: true //Hidden and switched off for now: remove this line to bring it back
+    }
 
 const { Events, SlashCommandBuilder, Interaction } = require('discord.js')
 const { client, clientReady, commands } = require('./discord.js')

@@ -128,18 +128,20 @@ function StatusChips({ status, onResetRubies, __ }) {
     </Box>
 }
 
-function ErrorBadge({ __ }) {
-    return <Tooltip title={__("botErrorHint", "The bot stopped after an error. Open Logs to see why.")}>
+function ErrorBadge({ message, __ }) {
+    return <Tooltip title={message ? <span style={{ whiteSpace: "pre-line" }}>{message}</span> :
+        __("botErrorHint", "The bot stopped after an error. Open Logs to see why.")}>
         <Chip size="small" color="error" icon={<ErrorOutlineIcon />} label={__("error", "Error")} />
     </Tooltip>
 }
 
-const enabledPlugins = row => Object.entries(row.plugins ?? {})
-    .filter(([_, value]) => Boolean(value.state) === true && Boolean(value.forced) !== true)
+//Only plugins the server lists: hidden ones are switched off there
+const enabledPlugins = (row, plugins) => Object.entries(row.plugins ?? {})
+    .filter(([key, value]) => plugins.some(plugin => plugin.key === key) && Boolean(value.state) === true && Boolean(value.forced) !== true)
     .map(([key]) => key)
 
-function PluginChips({ row, __ }) {
-    const names = enabledPlugins(row)
+function PluginChips({ row, plugins, __ }) {
+    const names = enabledPlugins(row, plugins)
     if (names.length === 0)
         return <Typography variant="body2" color="text.secondary">-</Typography>
     return <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.5 }}>
@@ -171,7 +173,7 @@ function RowActions({ row, ws, state, setState, onLogs, onSettings, __ }) {
     </>
 }
 
-function PlayerRow({ row, status, ws, selected, toggleSelected, onLogs, onSettings, __ }) {
+function PlayerRow({ row, plugins, status, ws, selected, toggleSelected, onLogs, onSettings, __ }) {
     const [state, setState] = useRunningState(row)
 
     return <TableRow hover selected={selected}
@@ -183,10 +185,10 @@ function PlayerRow({ row, status, ws, selected, toggleSelected, onLogs, onSettin
         <TableCell component="th" scope="row">
             <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
                 <Typography fontWeight="bold">{row.name}</Typography>
-                {status.hasError ? <ErrorBadge __={__} /> : undefined}
+                {status.hasError ? <ErrorBadge message={status.errorMessage} __={__} /> : undefined}
             </Box>
         </TableCell>
-        <TableCell sx={{ maxWidth: "25vw" }}><PluginChips row={row} __={__} /></TableCell>
+        <TableCell sx={{ maxWidth: "25vw" }}><PluginChips row={row} plugins={plugins} __={__} /></TableCell>
         <TableCell><StatusChips status={status} onResetRubies={() => ws.send(JSON.stringify([ErrorType.Success, ActionType.ResetRubies, { id: row.id }]))} __={__} /></TableCell>
         <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
             <RowActions row={row} ws={ws} state={state} setState={setState} onLogs={onLogs} onSettings={onSettings} __={__} />
@@ -194,7 +196,7 @@ function PlayerRow({ row, status, ws, selected, toggleSelected, onLogs, onSettin
     </TableRow>
 }
 
-function PlayerCard({ row, status, ws, selected, toggleSelected, onLogs, onSettings, __ }) {
+function PlayerCard({ row, plugins, status, ws, selected, toggleSelected, onLogs, onSettings, __ }) {
     const [state, setState] = useRunningState(row)
 
     return <Card variant="outlined" sx={{ borderColor: status.hasError ? "error.main" : undefined }}>
@@ -203,12 +205,12 @@ function PlayerCard({ row, status, ws, selected, toggleSelected, onLogs, onSetti
                 <Checkbox color="primary" checked={selected} onClick={toggleSelected} sx={{ p: 0.5 }}
                     inputProps={{ 'aria-label': `${__("select", "Select")} ${row.name}` }} />
                 <Typography fontWeight="bold">{row.name}</Typography>
-                {status.hasError ? <ErrorBadge __={__} /> : undefined}
+                {status.hasError ? <ErrorBadge message={status.errorMessage} __={__} /> : undefined}
             </Box>
             <Typography variant="caption" color="text.secondary">{__("status")}</Typography>
             <Box sx={{ mb: 1 }}><StatusChips status={status} onResetRubies={() => ws.send(JSON.stringify([ErrorType.Success, ActionType.ResetRubies, { id: row.id }]))} __={__} /></Box>
             <Typography variant="caption" color="text.secondary">{__("plugins")}</Typography>
-            <PluginChips row={row} __={__} />
+            <PluginChips row={row} plugins={plugins} __={__} />
         </CardContent>
         <CardActions sx={{ justifyContent: "flex-end", pt: 0 }}>
             <RowActions row={row} ws={ws} state={state} setState={setState} onLogs={onLogs} onSettings={onSettings} __={__} />
@@ -234,7 +236,7 @@ function ConfirmRemove({ open, names, onCancel, onConfirm, __ }) {
     </Dialog>
 }
 
-function PlayerList({ __, rows, usersStatus, ws, onAdd, onLogs, onSettings }) {
+function PlayerList({ __, rows, plugins, usersStatus, ws, onAdd, onLogs, onSettings }) {
     const [selected, setSelected] = React.useState([])
     const [confirmOpen, setConfirmOpen] = React.useState(false)
     const compact = useMediaQuery(theme => theme.breakpoints.down('md'))
@@ -254,6 +256,7 @@ function PlayerList({ __, rows, usersStatus, ws, onAdd, onLogs, onSettings }) {
 
     const itemProps = row => ({
         row,
+        plugins,
         status: usersStatus[row.id] ?? {},
         ws,
         __,
@@ -360,6 +363,7 @@ export default function GGEUserTable({ __, rows, usersStatus, ws, channelInfo, p
             <PlayerList
                 __={__}
                 rows={rows}
+                plugins={plugins}
                 usersStatus={usersStatus}
                 ws={ws}
                 onAdd={() => setOpenSettings(true)}

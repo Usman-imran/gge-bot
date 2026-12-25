@@ -1,6 +1,7 @@
 const fs = require("fs")
 if (require('node:worker_threads').isMainThread) {
     module.exports = {
+        hidden: true, //Hidden and switched off for now: remove this line to bring it back
         pluginOptions: [
             { type: "Label", key: "easyForts", md: 2 },
             { type: "Checkbox", key: "allowLvl60Easy", default: true },

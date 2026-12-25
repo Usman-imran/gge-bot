@@ -81,6 +81,10 @@ const darkTheme = createTheme({
   }
 })
 
+const requiredOptionText = (obj, __) =>
+  `"${obj.name}" ${__("requiredOptionMissing", "can't start, fill in first")}: ` +
+  (obj.missing ?? []).map(e => `${__(e.plugin)} - ${__(e.option)}`).join(", ")
+
 //Waiting for the GetUsers answer that follows a save, see expectSave
 const SAVE_TIMEOUT_MS = 8000
 
@@ -154,7 +158,7 @@ function App({ setLanguage, languageCode, __ }) {
           //A refused save is answered, no "no answer" warning afterwards
           clearTimeout(pendingSave.current)
           pendingSave.current = undefined
-          notify(obj?.reason === "duplicateGameAccount" ?
+          notify(obj?.reason === "requiredOptionMissing" ? requiredOptionText(obj, __) : obj?.reason === "duplicateGameAccount" ?
             __("duplicateGameAccount", `"${obj.name}" is already added on this server (maybe under another login). Remove the other one first.`) :
             obj?.reason === "duplicateGameAccountRunning" ?
               __("duplicateGameAccountRunning", `"${obj.name}" is already running on this server under another entry. Stop that one first.`) :
@@ -174,7 +178,7 @@ function App({ setLanguage, languageCode, __ }) {
         case ActionType.AdminSetState:
           if (err === ErrorType.Success)
             break
-          notify(obj?.reason === "duplicateGameAccountRunning" ?
+          notify(obj?.reason === "requiredOptionMissing" ? requiredOptionText(obj, __) : obj?.reason === "duplicateGameAccountRunning" ?
             __("duplicateGameAccountRunning", `"${obj.name}" is already running on this server under another entry. Stop that one first.`) :
             obj?.reason === "notFound" ?
               __("adminNotFound", "That account no longer exists.") :

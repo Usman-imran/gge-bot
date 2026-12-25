@@ -193,10 +193,26 @@ module.exports = {
     botConfig,
     playerInfo,
     quietTimeoutKeys,
-    quietResultKeys
+    quietResultKeys,
+    setPluginError
 }
 
 let status = {}
+
+//A plugin that can't work shows the same error badge as a failed login, but
+//the bot keeps running. No message = the problem is solved.
+const pluginErrors = new Map()
+function setPluginError(key, message) {
+    if (pluginErrors.get(key) == message)
+        return
+    if (message)
+        pluginErrors.set(key, message)
+    else
+        pluginErrors.delete(key)
+    status.hasError = pluginErrors.size > 0
+    status.errorMessage = pluginErrors.size > 0 ? Array.from(pluginErrors.values()).join("\n") : undefined
+    parentPort.postMessage([ActionType.StatusUser, status])
+}
 events.once("load", async (_, r) => {
     const { getResourceCastleList, AreaType, KingdomID, Types } = require('./protocols.js')
     const sourceCastleArea = (await getResourceCastleList()).castles.find(e => e.kingdomID == KingdomID.stormIslands)?.areaInfo.find(e => e.type == AreaType.externalKingdom);

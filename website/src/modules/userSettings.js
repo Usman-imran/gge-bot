@@ -53,6 +53,14 @@ for (var key in _instances) {
         instances.push({id: obj.getAttribute("value"),server,zone,instanceLocaId,instanceName})
 }
 
+//Required options left empty in a switched-on plugin (the server checks this
+//again when the bot is started)
+const missingOptions = (plugins, userPlugins) =>
+    plugins.filter(plugin => plugin.force || userPlugins[plugin.key]?.state)
+        .flatMap(plugin => (plugin.pluginOptions ?? [])
+            .filter(option => option.required && String(userPlugins[plugin.key]?.[option.key] ?? "").trim() === "")
+            .map(option => ({ plugin: plugin.key, option: option.key })))
+
 export default function UserSettings({ __, selectedUser, channels, plugins, ws, closeBackdrop, expectSave }) {
     const notify = useNotify()
     selectedUser.name ??= ""
@@ -105,6 +113,11 @@ export default function UserSettings({ __, selectedUser, channels, plugins, ws, 
                             }
                             else if (name.trim() === "" || pass === "")
                                 return notify(__("accountDetailsMissing", "Enter the game username and password."), "error")
+
+                            const missing = missingOptions(plugins, selectedUser.plugins)
+                            if (missing.length > 0)
+                                return notify(`${__("fillInFirst", "Not saved, fill in first")}: ` +
+                                    missing.map(e => `${__(e.plugin)} - ${__(e.option)}`).join(", "), "error")
 
                             ws.send(JSON.stringify([
                                 ErrorType.Success,

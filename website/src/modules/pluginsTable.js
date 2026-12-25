@@ -54,16 +54,19 @@ function PluginOption({ pluginData, channels, userPlugins: userPlugins, plugin, 
             //them as text, so we only warn and keep sending the text as is.
             const numeric = isNumberText(pluginData.default)
             const invalid = numeric && String(value).trim() !== "" && !isNumberText(value)
+            const missing = Boolean(pluginData.required) && String(value ?? "").trim() === ""
             return <TextField
                 fullWidth
+                required={Boolean(pluginData.required)}
                 label={__(pluginData.key)}
                 variant="outlined"
                 size="small"
 
                 value={value}
                 onChange={e => onChange(e.target.value)}
-                error={invalid}
-                helperText={invalid ? __("numberExpected", "Enter a number.") : undefined}
+                error={invalid || missing}
+                helperText={invalid ? __("numberExpected", "Enter a number.") :
+                    missing ? __("fieldRequired", "Required, the bot does not start without it.") : undefined}
                 slotProps={numeric ? { htmlInput: { inputMode: "decimal" } } : undefined}
                 sx={{ '& .MuiInputBase-root': { fontSize: '0.75rem' }, '& .MuiInputLabel-root': { fontSize: '0.75rem' }, my: 0.5 }}
             />

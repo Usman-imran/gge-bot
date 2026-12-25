@@ -5,15 +5,17 @@ if (require('node:worker_threads').isMainThread)
 
 const { getCommanderStats } = require("../../getEquipment")
 const { Types, getResourceCastleList, ClientCommands, AreaType, spendSkip, KingdomID } = require('../../protocols')
-const { waitToAttack, getAttackInfo, assignUnit, getAmountSoldiersFlank, getAmountSoldiersFront, getMaxUnitsInReinforcementWave } = require("./attack.js")
+const { waitToAttack, getAttackInfo, assignUnit, getAmountSoldiersFlank, getAmountSoldiersFront, getMaxUnitsInReinforcementWave, getTotalAmountToolsFlank, getTotalAmountToolsFront } = require("./attack.js")
 const { movementEvents, waitForCommanderAvailable, commanderNumber, parseCommanderWhiteList, freeCommander, useCommander } = require("../commander")
-const { sendXT, waitForResult, xtHandler, botConfig, playerInfo } = require("../../ggeBot.js")
+const { getPresets, findPreset, isEmpty, fillFromPreset, getMissing, describeMissing } = require("./attackPreset.js")
+const { sendXT, waitForResult, xtHandler, botConfig, playerInfo, events, setPluginError } = require("../../ggeBot.js")
 const err = require("../../err.json")
 
 const units = require("../../items/units.json")
 const pretty = require('pretty-time')
 
 const minTroopCount = 100
+const PRESET_RETRY_TIME = 1000 * 60 * 5
 
 //Barons whose victory count the game keeps resetting for this account
 //(seen next to other players' castles): hitting them gains nothing, so after
@@ -205,11 +207,74 @@ async function barronHit(type, kingdomID, options) {
         .sort((a, b) => Number(![AreaType.externalKingdom, AreaType.mainCastle].includes(a.type)) -
             Number(![AreaType.externalKingdom, AreaType.mainCastle].includes(b.type)));
 
+    //Preset problems: one error line per problem, and the error badge on the
+    //dashboard until an attack works again
+    const errorKey = `barons_${kingdomID}`
+    let presetProblem = undefined
+    const reportPreset = (problem, message) => {
+        const text = `[${KingdomID[kingdomID]}] ${message}`
+        if (presetProblem != problem)
+            console.error(text)
+        presetProblem = problem
+        setPluginError(errorKey, text)
+    }
+    const clearPresetProblem = () => {
+        presetProblem = undefined
+        setPluginError(errorKey, undefined)
+    }
+    //Try again when troops come home, the settings change, or after 5 minutes
+    //(recruited troops and produced tools don't announce themselves)
+    const waitForPresetRetry = () => new Promise(resolve => {
+        const done = () => {
+            clearTimeout(timer)
+            movementEvents.off("return", onReturn)
+            events.off("configModified", done)
+            resolve()
+        }
+        const onReturn = movementInfo => {
+            const movement = movementInfo.movement.movementData
+            if (movement.kingdomID == kingdomID &&
+                sourceCastleAreas.some(e => e.extraData[0] == movement.targetAttack.extraData[0]))
+                done()
+        }
+        const timer = setTimeout(done, PRESET_RETRY_TIME)
+        movementEvents.on("return", onReturn)
+        events.on("configModified", done)
+    })
+    let trimLogged = false
+
     const sendHit = async () => {
+        const presetName = String(options.attackPresetName ?? "").trim()
+        let preset = undefined
+        if (presetName) {
+            let presets = undefined
+            try {
+                presets = await getPresets()
+            }
+            catch (e) {
+                console.debug(e)
+            }
+            preset = presets && findPreset(presets, presetName)
+            if (!preset || isEmpty(preset)) {
+                if (!presets)
+                    reportPreset("unreadable", "Could not read the attack presets from the game")
+                else if (!preset)
+                    reportPreset(`unknown ${presetName}`, `Attack preset "${presetName}" not found. Presets in the game: ` +
+                        (presets.map(e => `"${e.name}"`).join(", ") || "none"))
+                else
+                    reportPreset(`empty ${presetName}`, `Attack preset "${presetName}" has no troops in it`)
+                await waitForPresetRetry()
+                return true
+            }
+        }
+        else if (presetProblem)
+            clearPresetProblem()
+
         const comList = parseCommanderWhiteList(options.commanderWhiteList)
 
         const commander = await waitForCommanderAvailable(comList)
         const hasShieldMadiens = !(((commander.EQ[3] ?? [])[5]?.every(([id, _]) => id == 121 ? false : true)) ?? true)
+        let shortage = undefined
         try {
             const attackInfo = await waitToAttack(async () => {
                 const detailedCastles = (await ClientCommands.getDetailedCastleList())
@@ -247,14 +312,33 @@ async function barronHit(type, kingdomID, options) {
                     return { ...entry, sourceCastle, attackerMeleeTroops, attackerRangeTroops, allTroopCount }
                 })
 
-                if (!sources.some(e => e.allTroopCount >= minTroopCount))
+                if (!preset && !sources.some(e => e.allTroopCount >= minTroopCount))
                     throw "NO_MORE_TROOPS"
 
+                let maxWaves = parseInt(options.attackWaves)
+                if (isNaN(maxWaves) || maxWaves <= 0)
+                    maxWaves = Infinity
+
+                const commanderStats = getCommanderStats(commander)
+                const getTroopLimits = level => ({
+                    front: Math.floor(getAmountSoldiersFront(level) * (1 + (commanderStats.relicAttackUnitAmountFront ?? 0) / 100)) - 1,
+                    flank: Math.floor(getAmountSoldiersFlank(level) * (1 + (commanderStats.relicAttackUnitAmountFlank ?? 0) / 100)) - 1
+                })
+                //The whole attack from the preset, and what this castle lacks for it
+                const planPreset = (source, AI) => {
+                    const level = getLevel(AI.extraData[1], kingdomID)
+                    const attackInfo = getAttackInfo(kingdomID, source.sourceArea, AI, commander, level, undefined, options)
+                    const { front, flank } = getTroopLimits(level)
+                    const flankLimits = { T: getTotalAmountToolsFlank(level, 0), U: flank }
+                    const { needed, trimmed } = fillFromPreset(attackInfo, preset,
+                        { L: flankLimits, R: flankLimits, M: { T: getTotalAmountToolsFront(level), U: front } }, maxWaves)
+                    return { attackInfo, needed, trimmed, missing: getMissing(needed, source.sourceCastle?.unitInventory) }
+                }
                 // Hit the (castle, baron) pair with the shortest distance first
                 let best = undefined
                 const timeSinceEpoch = Date.now()
                 for (const source of sources) {
-                    if (source.allTroopCount < minTroopCount)
+                    if (!preset && source.allTroopCount < minTroopCount)
                         continue
 
                     for (let i = 0; i < source.sortedAreaInfo.length; i++) {
@@ -276,7 +360,16 @@ async function barronHit(type, kingdomID, options) {
                             if (((areaInfo.timeSinceRequest + areaInfo.extraData[2] * 1000) - timeSinceEpoch) > 0)
                                 continue
                         }
-                        else {
+
+                        //Never send less than the preset: try the next castle instead
+                        //(checked before any time skip is spent)
+                        const plan = preset && planPreset(source, areaInfo)
+                        if (plan?.missing.length > 0) {
+                            shortage ??= { source, missing: plan.missing }
+                            break
+                        }
+
+                        if (options.useTimeSkips) {
                             try {
                                 await skipTarget(areaInfo)
                             }
@@ -286,33 +379,42 @@ async function barronHit(type, kingdomID, options) {
                             }
                         }
 
-                        best = { source, AI: areaInfo, distance }
+                        best = { source, AI: areaInfo, distance, plan }
                         break
                     }
                 }
                 if (best == undefined)
                     return
+                shortage = undefined
 
-                const { source, AI } = best
+                const { source, AI, plan } = best
                 const { sourceCastle, attackerMeleeTroops, attackerRangeTroops } = source
 
                 const level = getLevel(AI.extraData[1], kingdomID)
-                const attackInfo = getAttackInfo(kingdomID, source.sourceArea, AI, commander, level, undefined, options)
-                
-                let maxWaves = parseInt(options.attackWaves)
-                if (isNaN(maxWaves) || maxWaves == 0)
-                    maxWaves = Infinity
+                const attackInfo = plan?.attackInfo ??
+                    getAttackInfo(kingdomID, source.sourceArea, AI, commander, level, undefined, options)
 
                 let doLeft = !!(options.attackLeft)
                 let doRight = !!(options.attackRight)
                 let doMiddle = !!(options.attackMiddle)
                 let doCourtyard = !!(options.attackCourtyard)
 
-                const commanderStats = getCommanderStats(commander)
-                const maxTroopFront = Math.floor(getAmountSoldiersFront(level) * (1 + (commanderStats.relicAttackUnitAmountFront ?? 0) / 100)) - 1
-                const maxTroopFlank = Math.floor(getAmountSoldiersFlank(level) * (1 + (commanderStats.relicAttackUnitAmountFlank ?? 0) / 100)) - 1
+                const { front: maxTroopFront, flank: maxTroopFlank } = getTroopLimits(level)
 
-                if (!(doLeft || doRight || doMiddle)) {
+                if (plan) {
+                    //The preset decides the flanks. Only the courtyard option still
+                    //counts, filled with troops the preset does not need.
+                    doLeft = doRight = doMiddle = false
+                    for (const troops of [attackerMeleeTroops, attackerRangeTroops]) {
+                        troops.forEach(e => e[1] -= plan.needed.get(Number(e[0].wodID)) ?? 0)
+                        troops.splice(0, troops.length, ...troops.filter(e => e[1] > 0))
+                    }
+                    if (plan.trimmed && !trimLogged) {
+                        trimLogged = true
+                        console.warn(`[${KingdomID[kingdomID]}] Preset "${preset.name}" is bigger than a level ${level} baron allows, sending as much of it as fits`)
+                    }
+                }
+                else if (!(doLeft || doRight || doMiddle)) {
                     doLeft = true
                     if (!doCourtyard)
                         doCourtyard = hasShieldMadiens ? false : true
@@ -406,16 +508,30 @@ async function barronHit(type, kingdomID, options) {
 
             if (!attackInfo) {
                 freeCommander(commander.lordID)
+                if (shortage) {
+                    const { source, missing } = shortage
+                    reportPreset(`missing ${presetName} ${missing.map(m => m.id).join()}`,
+                        `Not enough troops or tools for preset "${preset.name}" in castle ${source.sourceArea.x}:${source.sourceArea.y}: ${describeMissing(missing)}`)
+                    await waitForPresetRetry()
+                    return true
+                }
                 return false
             }
             if (attackInfo.result != 0) {
                 console.debug(`${JSON.stringify(attackInfo)}`)
                 throw err[attackInfo.result]
             }
+            if (presetProblem)
+                clearPresetProblem()
             console.info("hittingTargetAttack", KingdomID[kingdomID], ' ', 'C', commanderNumber(attackInfo.AAM.UM.L.ID), ' ', attackInfo.AAM.M.TA[1], ':', attackInfo.AAM.M.TA[2], " ", pretty(Math.round(1000000000 * Math.abs(Math.max(0, attackInfo.AAM.M.TT - attackInfo.AAM.M.PT))), 's'), "tillImpactAttack", ` (from ${attackInfo.hitFrom.x}:${attackInfo.hitFrom.y}, victories ${attackInfo.hitVictories})`)
             return true
         } catch (e) {
             freeCommander(commander.lordID)
+            if (preset && e == "TOO_MANY_TOOLS") {
+                reportPreset("tools", `The game refused preset "${preset.name}": too many tools`)
+                await waitForPresetRetry()
+                return true
+            }
             switch (e) {
                 case "NO_MORE_TROOPS":
                     try {
